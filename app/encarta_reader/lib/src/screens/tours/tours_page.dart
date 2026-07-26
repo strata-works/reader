@@ -21,6 +21,20 @@ import 'tour_view.dart';
 
 enum _TourMode { overview, walk }
 
+// Chrome metrics. Shared by the widgets that draw the chrome and by the
+// hotspot overlay, which needs to know which part of the full-bleed 3-D
+// viewport the chrome is covering.
+const double _kHeaderHeight = 56.0;
+const double _kPanelOpenWidth = 220.0;
+const double _kPanelShutWidth = 48.0;
+
+/// Encarta-era chrome: the deep slate the reader's toolbar sits on, at the
+/// opacity the tour overlays use. Deliberately near-neutral — the tour's own
+/// palette is warm stone and sky, and a saturated panel fights it.
+const Color _kChromeFill = Color(0xE6141A22);
+const Color _kChromeStroke = Color(0x33FFFFFF);
+const Color _kChromeSelected = Color(0xFF2E6DA4);
+
 @RoutePage()
 class ToursPage extends StatefulWidget {
   final String tourId;
@@ -82,6 +96,7 @@ class _ToursPageState extends State<ToursPage>
   // Walk-mode state.
   _TourMode _mode = _TourMode.overview;
   Walkmap? _walkmap;
+  Occluders? _occluders;
   WalkCamera? _walkCamera;
   int? _currentStop;
   bool _panelOpen = false;
@@ -148,6 +163,23 @@ class _ToursPageState extends State<ToursPage>
   Future<void> _onAssetsLoaded(TourAssets assets) async {
     _stops = assets.tour.hotspots.where((h) => h.anchor.length2 > 0).toList();
     await _loadWalkmap(assets);
+    await _loadOccluders(assets);
+  }
+
+  // Loads the occluder sidecar used to hide hotspot markers whose anchor is
+  // behind solid geometry. Like the walkmap, a missing sidecar degrades to
+  // null — markers simply stop being occlusion-culled.
+  Future<void> _loadOccluders(TourAssets assets) async {
+    Occluders? solids;
+    try {
+      final data = await (widget.bundleOverride ?? rootBundle).load(
+        assets.occludersAsset,
+      );
+      solids = Occluders.fromBytes(data);
+    } catch (_) {
+      solids = null;
+    }
+    if (mounted) setState(() => _occluders = solids);
   }
 
   // Loads the walkmap sidecar via the same (possibly overridden) bundle
@@ -309,12 +341,24 @@ class _ToursPageState extends State<ToursPage>
                       walkmap: _walkmap,
                       showPoints: _mode == _TourMode.overview,
                       inputLocked: _gliding,
+                      cutoutNodes: assets.cutoutNodes,
                     ),
                   ),
                   HotspotOverlay(
                     hotspots: assets.tour.hotspots,
                     camera: camera,
                     viewport: size,
+                    // The 3-D scene is full-bleed behind translucent chrome,
+                    // so markers have to be confined to the part of it that is
+                    // actually unobstructed — otherwise they show through (and
+                    // stay tappable under) the header and stops panel.
+                    visibleRect: Rect.fromLTRB(
+                      0,
+                      _kHeaderHeight,
+                      size.width - (_panelOpen ? _kPanelOpenWidth : _kPanelShutWidth),
+                      size.height,
+                    ),
+                    occluders: _occluders,
                     onTap: (h) => _onHotspotTap(h, stops),
                   ),
                   _TourHeader(
@@ -390,7 +434,11 @@ class _TourHeader extends StatelessWidget {
       right: 0,
       child: SafeArea(
         child: Container(
-          color: Colors.black.withValues(alpha: 0.35),
+          height: _kHeaderHeight,
+          decoration: const BoxDecoration(
+            color: _kChromeFill,
+            border: Border(bottom: BorderSide(color: _kChromeStroke)),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Row(
             children: [
@@ -457,12 +505,15 @@ class _StopsPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Positioned(
-      top: 56,
+      top: _kHeaderHeight,
       right: 0,
       bottom: 24,
-      width: open ? 220 : 48,
-      child: Container(
-        color: Colors.black.withValues(alpha: 0.55),
+      width: open ? _kPanelOpenWidth : _kPanelShutWidth,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          color: _kChromeFill,
+          border: Border(left: BorderSide(color: _kChromeStroke)),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -477,22 +528,48 @@ class _StopsPanel extends StatelessWidget {
             ),
             if (open)
               Expanded(
-                child: ListView.builder(
-                  itemCount: stops.length,
-                  itemBuilder: (context, i) {
-                    final h = stops[i];
-                    return ListTile(
-                      key: ValueKey('stop-${h.id}'),
-                      title: Text(
-                        h.text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white),
-                      ),
-                      selected: currentStop == i,
-                      onTap: () => onSelect(i),
-                    );
-                  },
+                // The list runs past both ends of the panel; fading the edges
+                // makes a mid-list scroll position read as "there is more"
+                // rather than as a row clipped by mistake.
+                child: ShaderMask(
+                  shaderCallback: (rect) => const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.black,
+                      Colors.black,
+                      Colors.transparent,
+                    ],
+                    stops: [0.0, 0.04, 0.96, 1.0],
+                  ).createShader(rect),
+                  blendMode: BlendMode.dstIn,
+                  child: ListView.builder(
+                    padding: EdgeInsets.zero,
+                    itemCount: stops.length,
+                    itemBuilder: (context, i) {
+                      final h = stops[i];
+                      final selected = currentStop == i;
+                      return ListTile(
+                        key: ValueKey('stop-${h.id}'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        selected: selected,
+                        selectedTileColor: _kChromeSelected,
+                        title: Text(
+                          h.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w400,
+                          ),
+                        ),
+                        onTap: () => onSelect(i),
+                      );
+                    },
+                  ),
                 ),
               ),
           ],

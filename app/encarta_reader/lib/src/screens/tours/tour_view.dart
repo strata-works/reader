@@ -62,6 +62,10 @@ class TourView extends StatefulWidget {
   final bool showPoints;
   final bool inputLocked;
 
+  /// Nodes whose textures were chroma-keyed at import; see
+  /// [_TourViewState._applyCutoutMaterials].
+  final Set<String> cutoutNodes;
+
   const TourView({
     super.key,
     required this.glbAsset,
@@ -72,6 +76,7 @@ class TourView extends StatefulWidget {
     this.walkmap,
     this.showPoints = true,
     this.inputLocked = false,
+    this.cutoutNodes = const {},
   });
 
   @override
@@ -198,6 +203,7 @@ class _TourViewState extends State<TourView> {
       // or unreadable glb must not crash the widget (assets are gitignored).
       try {
         final meshNode = await Node.fromGlbAsset(widget.glbAsset);
+        _applyCutoutMaterials(meshNode);
         scene.add(meshNode);
       } catch (_) {
         // No building mesh; points (if any) still render.
@@ -221,6 +227,45 @@ class _TourViewState extends State<TourView> {
       _loadError = '$e';
       if (mounted) setState(() {});
     }
+  }
+
+  /// Re-materializes the chroma-keyed cut-out nodes (see
+  /// [TourAssets.cutoutNodes]) so their keyed texels actually disappear.
+  ///
+  /// The unlit fragment shader outputs `vec4(rgb, 1.0) * alpha`, i.e.
+  /// premultiplied. In flutter_scene's opaque pass — depth writes on, colour
+  /// blending OFF — an alpha-0 texel therefore writes solid black rather than
+  /// nothing, so a keyed tree would render as a black rectangle. The
+  /// translucent pass has premultiplied source-over blending enabled, where
+  /// the same fragment contributes nothing and the cut-out reads correctly.
+  ///
+  /// Pass selection is driven solely by the material's `isOpaque()`, which
+  /// [UnlitMaterial] does not override, so we swap in a subclass that reports
+  /// translucent while carrying the imported texture across unchanged. Only
+  /// the ~59 cut-out nodes move; the other ~1484 opaque draws keep the cheaper
+  /// opaque path.
+  void _applyCutoutMaterials(Node root) {
+    final names = widget.cutoutNodes;
+    if (names.isEmpty) return;
+
+    void visit(Node node) {
+      if (names.contains(node.name)) {
+        final mesh = node.mesh;
+        if (mesh != null) {
+          for (final primitive in mesh.primitives) {
+            final material = primitive.material;
+            if (material is UnlitMaterial && material is! _CutoutMaterial) {
+              primitive.material = _CutoutMaterial.from(material);
+            }
+          }
+        }
+      }
+      for (final child in node.children) {
+        visit(child);
+      }
+    }
+
+    visit(root);
   }
 
   // Loads the point cloud (if not already cached in _pointPos/_pointCol) and
@@ -567,6 +612,22 @@ class _TourViewState extends State<TourView> {
       ),
     );
   }
+}
+
+/// An [UnlitMaterial] that declares itself translucent so flutter_scene routes
+/// it through the depth-sorted, alpha-blended pass — the only pass where the
+/// unlit shader's premultiplied output makes chroma-keyed texels vanish rather
+/// than turn black. Everything else is inherited unchanged.
+class _CutoutMaterial extends UnlitMaterial {
+  _CutoutMaterial.from(UnlitMaterial source) {
+    baseColorTexture = source.baseColorTexture;
+    baseColorFactor = source.baseColorFactor;
+    vertexColorWeight = source.vertexColorWeight;
+    doubleSided = source.doubleSided;
+  }
+
+  @override
+  bool isOpaque() => false;
 }
 
 // Renders the scene each frame. flutter_scene 0.16.0 has no SceneView widget,

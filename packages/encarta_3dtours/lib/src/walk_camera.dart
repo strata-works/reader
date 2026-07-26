@@ -72,6 +72,10 @@ class WalkCamera implements TourCamera {
   Matrix4 viewProjectionMatrix(double aspect) =>
       (projectionMatrix(aspect) * viewMatrix()) as Matrix4;
 
+  /// In first person the eye *is* the camera position.
+  @override
+  Vector3 eyePosition() => position;
+
   WalkCamera copy() => WalkCamera(
         position: Vector3.copy(position),
         yaw: yaw,
