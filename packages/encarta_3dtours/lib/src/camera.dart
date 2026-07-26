@@ -7,6 +7,11 @@ import 'package:vector_math/vector_math_64.dart';
 /// (hotspot overlay, scene view) need.
 abstract class TourCamera {
   Matrix4 viewProjectionMatrix(double aspect);
+
+  /// Where the viewer is in world space. Needed by consumers that reason
+  /// about the scene rather than just project it — hotspot occlusion rays
+  /// and distance falloff both start here.
+  Vector3 eyePosition();
 }
 
 /// A camera that orbits around [target] at a fixed [distance], driven by
@@ -32,6 +37,7 @@ class OrbitCamera implements TourCamera {
   });
 
   /// The camera's position in world space.
+  @override
   Vector3 eyePosition() {
     final ce = math.cos(elevation), se = math.sin(elevation);
     final ca = math.cos(azimuth), sa = math.sin(azimuth);
